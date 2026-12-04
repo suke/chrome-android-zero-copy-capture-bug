@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>getUserMedia Resolution Check</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #121212;
+      color: #e0e0e0;
+      margin: 0;
+      padding: 20px;
+      line-height: 1.5;
+    }
+    h1 { font-size: 1.25rem; margin-top: 0; }
+    .panel {
+      background: #1e1e1e;
+      border: 1px solid #333;
+      border-radius: 8px;
+      padding: 16px;
+      max-width: 720px;
+      margin: 0 auto;
+    }
+    label {
+      display: block;
+      font-size: 0.85rem;
+      color: #aaa;
+      margin-bottom: 4px;
+    }
+    .form-group { margin-bottom: 12px; }
+    select {
+      width: 100%;
+      box-sizing: border-box;
+      background: #2a2a2a;
+      color: #fff;
+      border: 1px solid #444;
+      border-radius: 4px;
+      padding: 6px 8px;
+      font-size: 0.9rem;
+    }
+    button {
+      background: #2b5797;
+      color: #fff;
+      border: none;
+      border-radius: 4px;
+      padding: 8px 12px;
+      cursor: pointer;
+      font-size: 0.85rem;
+      font-weight: bold;
+    }
+    button:hover { background: #366ec2; }
+    button.danger { background: #9e2a2b; }
+    button.danger:hover { background: #c13536; }
+    .actions {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .actions button { flex: 1; }
+    video {
+      width: 100%;
+      max-height: 480px;
+      background: #000;
+      border-radius: 4px;
+      border: 1px solid #333;
+      object-fit: contain;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 12px;
+      font-family: monospace;
+      font-size: 0.9rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid #333;
+    }
+    th { color: #aaa; font-weight: normal; width: 55%; }
+    .badge {
+      padding: 2px 6px;
+      border-radius: 3px;
+      font-weight: bold;
+    }
+    .badge.ok { background: #1b4332; color: #74c69d; }
+    .badge.err { background: #590d22; color: #ff758f; }
+    pre {
+      background: #141414;
+      border: 1px solid #2c2c2c;
+      border-radius: 4px;
+      padding: 10px;
+      margin: 4px 0 12px 0;
+      font-size: 0.8rem;
+      overflow-x: auto;
+      max-height: 300px;
+    }
+    #errorBox {
+      display: none;
+      background: #3d0c11;
+      border: 1px solid #f72585;
+      color: #ffccd5;
+      padding: 10px;
+      border-radius: 4px;
+      margin-bottom: 12px;
+      font-family: monospace;
+      font-size: 0.85rem;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>getUserMedia Resolution Check</h1>
+
+  <div class="panel">
+    <div class="form-group">
+      <label>Resolution</label>
+      <select id="resSelect">
+        <option value="640x480" selected>640×480</option>
+        <option value="1280x720">1280×720</option>
+      </select>
+    </div>
+
+    <div class="actions">
+      <button type="button" onclick="startStream()">Run getUserMedia</button>
+      <button type="button" class="danger" onclick="stopStream()">Stop</button>
+    </div>
+
+    <div id="errorBox"></div>
+    <video id="videoPreview" autoplay playsinline muted></video>
+
+    <table>
+      <tr>
+        <th>Requested (constraints)</th>
+        <td id="reqSize">-</td>
+      </tr>
+      <tr>
+        <th>track.getSettings()</th>
+        <td id="settingsSize">-</td>
+      </tr>
+      <tr>
+        <th>&lt;video&gt; output (videoWidth × videoHeight)</th>
+        <td id="videoSize">-</td>
+      </tr>
+      <tr>
+        <th>Check 1: Requested == getSettings()</th>
+        <td id="check1">-</td>
+      </tr>
+      <tr>
+        <th>Check 2: getSettings() == &lt;video&gt; output</th>
+        <td id="check2">-</td>
+      </tr>
+    </table>
+
+    <div style="margin-top: 16px;">
+      <label>Sent Constraints</label>
+      <pre id="reqJson">{}</pre>
+      <label>Applied Settings (getSettings)</label>
+      <pre id="settingsJson">{}</pre>
+    </div>
+  </div>
+
+  <script>
+    let currentStream = null;
+    let reqWidth = null;
+    let reqHeight = null;
+    const videoEl = document.getElementById('videoPreview');
+    const errorBox = document.getElementById('errorBox');
+
+    function showError(err) {
+      errorBox.style.display = 'block';
+      errorBox.textContent = `Error: ${err.name}\nMessage: ${err.message}\nConstraint: ${err.constraint || 'N/A'}`;
+    }
+
+    function clearError() {
+      errorBox.style.display = 'none';
+      errorBox.textContent = '';
+    }
+
+    function setCheck(id, ok) {
+      document.getElementById(id).innerHTML = ok
+        ? '<span class="badge ok">OK</span>'
+        : '<span class="badge err">NG</span>';
+    }
+
+    function resetResults() {
+      ['settingsSize', 'videoSize', 'check1', 'check2'].forEach(id => {
+        document.getElementById(id).textContent = '-';
+      });
+      document.getElementById('settingsJson').textContent = '{}';
+    }
+
+    // Compare getSettings() with the request, and with the actual <video> output size.
+    // Called on loadedmetadata / resize, since videoWidth/videoHeight are only valid after that.
+    function renderResults() {
+      if (!currentStream) return;
+      const track = currentStream.getVideoTracks()[0];
+      if (!track) return;
+
+      const settings = track.getSettings();
+      document.getElementById('settingsJson').textContent = JSON.stringify(settings, null, 2);
+      document.getElementById('settingsSize').textContent = `${settings.width}×${settings.height}`;
+      document.getElementById('videoSize').textContent = `${videoEl.videoWidth}×${videoEl.videoHeight}`;
+
+      setCheck('check1', settings.width === reqWidth && settings.height === reqHeight);
+      setCheck('check2', settings.width === videoEl.videoWidth && settings.height === videoEl.videoHeight);
+    }
+
+    videoEl.addEventListener('loadedmetadata', renderResults);
+    videoEl.addEventListener('resize', renderResults);
+
+    async function startStream() {
+      clearError();
+      stopStream();
+
+      [reqWidth, reqHeight] = document.getElementById('resSelect').value.split('x').map(Number);
+
+      const constraints = {
+        audio: false,
+        video: { width: reqWidth, height: reqHeight }
+      };
+      document.getElementById('reqJson').textContent = JSON.stringify(constraints, null, 2);
+      document.getElementById('reqSize').textContent = `${reqWidth}×${reqHeight}`;
+
+      try {
+        currentStream = await navigator.mediaDevices.getUserMedia(constraints);
+        videoEl.srcObject = currentStream;
+        renderResults();
+      } catch (err) {
+        showError(err);
+      }
+    }
+
+    function stopStream() {
+      if (currentStream) {
+        currentStream.getTracks().forEach(t => t.stop());
+        currentStream = null;
+      }
+      videoEl.srcObject = null;
+      resetResults();
+    }
+  </script>
+</body>
+</html>
